@@ -7,6 +7,8 @@
     weightsmith mcp [--root WSP_ROOT] [--host WSP_HOST]      (needs: pip install 'weightsmith[mcp]')
     weightsmith distill run CONFIG.json [--dry-run]          (Experimental; see docs/DISTILL.md)
     weightsmith distill render CONFIG.json [--script build|compare|select]
+    weightsmith physvla run CONFIG.json --out RUN_DIR
+    weightsmith physvla evaluate CONFIG.json RUN_DIR --seeds EVALUATION.json --out RESULTS.json
     weightsmith stats RESULTS.json [RESULTS.json ...] [--halves] [--family-size M] [--json]
     weightsmith stats --ref FILE[:ARM] --cand FILE[:ARM]     (paired statistics; see docs/COOKBOOK.md)
 
@@ -210,7 +212,7 @@ def build_parser() -> argparse.ArgumentParser:
         description="Tools for LLM weight editing of robot policies: portable edit files, an MCP server and "
                     "(experimental) closed-form instruction distillation.")
     ap.add_argument("--version", action="version", version=f"weightsmith {_version()}")
-    sub = ap.add_subparsers(dest="command", required=True, metavar="{edit,mcp,distill,stats}")
+    sub = ap.add_subparsers(dest="command", required=True, metavar="{edit,mcp,distill,physvla,stats}")
 
     edit = sub.add_parser("edit", help="export, inspect and apply portable weight edits",
                           description="Portable weight edits: one self-describing file per candidate.")
@@ -251,6 +253,7 @@ def build_parser() -> argparse.ArgumentParser:
     sub.add_parser("distill", help="EXPERIMENTAL: distil a known-good rewording into the weights in closed form "
                                    "(build step proven bit-exact; select/capture/check only dry-run); "
                                    "see `weightsmith distill --help`")
+    sub.add_parser("physvla", help="EXPERIMENTAL: adapt a force-aware policy with PhysCaP-guided weight editing")
 
     p = sub.add_parser(
         "stats", help="paired statistics for two arms run on the same slots (exact McNemar, Wilson, bootstrap)",
@@ -298,6 +301,10 @@ def main(argv: list[str] | None = None) -> int:
         from weightsmith import distill
 
         return distill.main(argv[1:], prog="weightsmith distill")
+    if argv[:1] == ["physvla"]:
+        from weightsmith.physvla import main as physvla_main
+
+        return physvla_main(argv[1:])
     a = build_parser().parse_args(argv)
     try:
         return a.func(a)
