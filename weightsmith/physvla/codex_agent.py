@@ -106,8 +106,19 @@ def _prompt_data(value, root: Path, images: list[Path]):
     return value
 
 
-def invoke(request: dict, codex: str, model: str, timeout: float) -> dict:
+def _stage_models(pairs: list[str]) -> dict[str, str]:
+    models = {}
+    for pair in pairs:
+        stage, sep, model = pair.partition("=")
+        if not sep or stage not in SCHEMAS or not model:
+            raise ValueError(f"--stage-model expects STAGE=MODEL with STAGE in {sorted(SCHEMAS)}: {pair!r}")
+        models[stage] = model
+    return models
+
+
+def invoke(request: dict, codex: str, model: str, timeout: float, stage_models: dict[str, str] | None = None) -> dict:
     stage = request["stage"]
+    model = (stage_models or {}).get(stage, model)
     schema = SCHEMAS[stage]
     with tempfile.TemporaryDirectory(prefix="weightsmith-codex-") as tmp:
         root = Path(tmp).resolve()
@@ -164,7 +175,7 @@ def invoke(request: dict, codex: str, model: str, timeout: float) -> dict:
     if not messages or usage is None:
         raise RuntimeError(f"Codex {model} returned no result or token usage")
     tokens = usage["input_tokens"] + usage["output_tokens"]
-    return {"result": json.loads(messages[-1]), "tokens": tokens}
+    return {"result": json.loads(messages[-1]), "tokens": tokens, "model": model}
 
 
 def _token(path: Path) -> str:
@@ -176,6 +187,7 @@ def _token(path: Path) -> str:
 
 def relay(args: argparse.Namespace) -> None:
     authorization = f"Bearer {_token(args.token_file)}"
+    stage_models = _stage_models(args.stage_model)
 
     class Handler(BaseHTTPRequestHandler):
         server_version: ClassVar[str] = "PhysVLA-Codex"
@@ -192,9 +204,11 @@ def relay(args: argparse.Namespace) -> None:
                     self.send_error(413)
                     return
                 request = json.loads(self.rfile.read(length))
-                response = invoke(request, args.codex, args.model, args.timeout)
+                response = invoke(request, args.codex, args.model, args.timeout, stage_models)
                 print(
-                    f"{request['stage']} used {response['tokens']} tokens via {args.model}", file=sys.stderr, flush=True
+                    f"{request['stage']} used {response['tokens']} tokens via {response['model']}",
+                    file=sys.stderr,
+                    flush=True,
                 )
                 status = 200
             except (ValueError, TypeError, KeyError, OSError, RuntimeError, subprocess.SubprocessError) as exc:
@@ -208,7 +222,8 @@ def relay(args: argparse.Namespace) -> None:
             self.wfile.write(body)
 
     with HTTPServer(("127.0.0.1", args.port), Handler) as server:
-        print(f"Codex relay on 127.0.0.1:{server.server_port} for {args.model}", file=sys.stderr, flush=True)
+        routes = {stage: stage_models.get(stage, args.model) for stage in SCHEMAS}
+        print(f"Codex relay on 127.0.0.1:{server.server_port} with {routes}", file=sys.stderr, flush=True)
         server.serve_forever()
 
 
@@ -235,6 +250,13 @@ def main(argv: list[str] | None = None) -> int:
         if name != "request":
             command.add_argument("--codex", default="codex")
             command.add_argument("--model", default=MODEL)
+            command.add_argument(
+                "--stage-model",
+                action="append",
+                default=[],
+                metavar="STAGE=MODEL",
+                help="override --model for one stage (probe, physics, cap or edit); repeatable",
+            )
         if name != "local":
             command.add_argument("--port", type=int, required=True)
             command.add_argument("--token-file", type=Path, required=True)
@@ -243,7 +265,8 @@ def main(argv: list[str] | None = None) -> int:
         if args.command == "serve":
             relay(args)
         elif args.command == "local":
-            print(json.dumps(invoke(json.load(sys.stdin), args.codex, args.model, args.timeout)))
+            stage_models = _stage_models(args.stage_model)
+            print(json.dumps(invoke(json.load(sys.stdin), args.codex, args.model, args.timeout, stage_models)))
         else:
             print(json.dumps(request_relay(args, json.load(sys.stdin))))
     except (ValueError, TypeError, KeyError, OSError, RuntimeError, subprocess.SubprocessError) as exc:
